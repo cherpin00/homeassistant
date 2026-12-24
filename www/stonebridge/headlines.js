@@ -202,3 +202,44 @@ export function houseHeadline({ total, unplaced, dead }) {
   if (dead) return { tone: "warn", text: `${dead} device${dead === 1 ? " is" : "s are"} not responding.`, sub };
   return { tone: "ok", text: "Every device has a room.", sub };
 }
+
+// --- Guest door codes ------------------------------------------------------
+// One helper per slot: "state|expires|failures|created|name" (input_texts.yaml).
+export function parseCode(raw) {
+  const p = String(raw ?? "").split("|");
+  if (p.length < 5) return { state: null };
+  return { state: p[0], expires: +p[1] || 0, failures: +p[2] || 0, created: +p[3] || 0, name: p.slice(4).join("|") };
+}
+
+// End time in unix seconds; 0 = no end, null = not a usable time.
+export function codeExpiry(span, at, now = Date.now()) {
+  const hours = { "1h": 1, "4h": 4, "1d": 24, "3d": 72, "1w": 168 }[span];
+  if (hours) return Math.floor(now / 1000) + hours * 3600;
+  if (span === "never") return 0;
+  if (span === "tonight") return Math.floor(new Date(now).setHours(24, 0, 0, 0) / 1000);
+  const t = new Date(at || NaN).getTime();
+  return t > now ? Math.floor(t / 1000) : null;
+}
+
+export function timeLeft(expires, now = Date.now()) {
+  const m = Math.ceil((expires - now / 1000) / 60);
+  if (m <= 0) return "Expiring now";
+  if (m < 60) return `${m} min left`;
+  if (m < 48 * 60) return `${Math.floor(m / 60)} h${m % 60 && m < 600 ? ` ${m % 60} min` : ""} left`;
+  return `${Math.floor(m / 1440)} days left`;
+}
+
+export function clockLabel(expires, now = Date.now()) {
+  const d = new Date(expires * 1000), time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  const far = expires - now / 1000 > 6 * 86400;
+  return `${d.toLocaleDateString("en-US", far ? { month: "short", day: "numeric" } : { weekday: "short" })} ${time}`;
+}
+
+// Six random digits, avoiding a repeated digit or a straight run.
+export function randomPin() {
+  for (;;) {
+    const d = Array.from(crypto.getRandomValues(new Uint32Array(6)), (n) => n % 10);
+    if (new Set(d).size >= 4 && !d.every((x, i) => !i || Math.abs(x - d[i - 1]) === 1)) return d.join("");
+  }
+}

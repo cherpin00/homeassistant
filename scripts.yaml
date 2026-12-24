@@ -650,3 +650,245 @@ cancel_openclaw:
           cancelled: "{{ was_running }}"
     - stop: Cancel handled
       response_variable: result
+
+# --- Guest door codes (Security view, www/stonebridge/cards/codes.js) ---
+# Bookkeeping lives in input_text.door_code_20..27 (see input_texts.yaml); only
+# these lock slots are ever touched. Traces are off because they would hold PINs.
+door_code_add:
+  alias: Door code — Add
+  description: Put a new code on the front door in a free guest slot, with an optional end time.
+  icon: mdi:key-plus
+  mode: queued
+  max: 5
+  trace:
+    stored_traces: 0
+  fields:
+    name:
+      required: true
+      selector:
+        text:
+    code:
+      description: 4 to 8 digits, as text.
+      required: true
+      selector:
+        text:
+    expires:
+      description: Unix time in seconds when the code stops working. 0 = no end.
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 99999999999
+          mode: box
+  sequence:
+    - variables:
+        lock: lock.assure_2_biometric_deadbolt
+        pin: "{{ code | string | trim }}"
+        label: "{{ (name | string | replace('|', ' ') | trim)[:40] }}"
+        until: "{{ expires | int(-1) }}"
+        created: "{{ now().timestamp() | int }}"
+        codes: {}
+        check: {}
+        slot: 0
+        works: false
+    - action: zwave_js.get_lock_usercode
+      target:
+        entity_id: "{{ lock }}"
+      response_variable: codes
+      continue_on_error: true
+    - variables:
+        on_lock: "{{ codes.get(lock, {}) }}"
+        slot: >-
+          {% set ns = namespace(free=0) %}
+          {% for n in range(20, 28) if ns.free == 0 %}
+            {% set used = on_lock.get(n | string, {}).get('in_use') %}
+            {% if used == false and states('input_text.door_code_' ~ n) in ['', 'unknown'] %}{% set ns.free = n %}{% endif %}
+          {% endfor %}
+          {{ ns.free }}
+        error: >-
+          {% if not pin is match('^[0-9]{4,8}$') %}The code must be 4 to 8 digits.
+          {% elif not label %}Give the code a name.
+          {% elif until != 0 and until <= created %}That end time has already passed.
+          {% elif not on_lock %}The lock isn't responding.
+          {% elif on_lock.values() | selectattr('in_use', 'eq', true) | selectattr('usercode', 'defined') | map(attribute='usercode') | map('string') | select('eq', pin | string) | list %}That code is already on the lock. Pick another.
+          {% elif slot | int == 0 %}All 8 guest codes are in use. Delete one first.
+          {% endif %}
+    - if: "{{ (error | trim) != '' }}"
+      then:
+        - variables:
+            result:
+              ok: false
+              error: "{{ error | trim }}"
+        - stop: Not added
+          response_variable: result
+    # Recorded before the lock is touched, so a restart mid-way still cleans up.
+    - action: input_text.set_value
+      target:
+        entity_id: "input_text.door_code_{{ slot }}"
+      data:
+        value: "adding|{{ until }}|0|{{ created }}|{{ label }}"
+    - action: zwave_js.set_lock_usercode
+      target:
+        entity_id: "{{ lock }}"
+      data:
+        code_slot: "{{ slot }}"
+        usercode: "{{ pin }}"
+      continue_on_error: true
+    - repeat:
+        sequence:
+          - action: zwave_js.get_lock_usercode
+            target:
+              entity_id: "{{ lock }}"
+            data:
+              code_slot: "{{ slot }}"
+            response_variable: check
+            continue_on_error: true
+          - variables:
+              works: >-
+                {% set c = check.get(lock, {}).get(slot | string, {}) %}
+                {{ c.get('in_use') == true and c.get('usercode') | string == pin | string }}
+          - if: "{{ not works }}"
+            then:
+              - delay: 2
+        until: "{{ works or repeat.index >= 8 }}"
+    - action: input_text.set_value
+      target:
+        entity_id: "input_text.door_code_{{ slot }}"
+      data:
+        value: "{{ 'on' if works else 'removing' }}|{{ until }}|0|{{ created }}|{{ label }}"
+    - variables:
+        result:
+          ok: "{{ works }}"
+          slot: "{{ slot }}"
+          error: "{{ '' if works else 'The lock did not accept that code. Try a different one.' }}"
+    - stop: Done
+      response_variable: result
+
+door_code_remove:
+  alias: Door code — Remove
+  description: >-
+    Take a guest code off the front door. The entry only disappears once the lock
+    confirms; until then automation door_code_expiry keeps retrying.
+  icon: mdi:key-remove
+  mode: queued
+  max: 20
+  fields:
+    slot:
+      description: Lock slot, 20 to 27.
+      required: true
+      selector:
+        number:
+          min: 20
+          max: 27
+  sequence:
+    - variables:
+        lock: lock.assure_2_biometric_deadbolt
+        helper: "input_text.door_code_{{ slot | int(0) }}"
+        entry: "{{ states(helper).split('|', 4) }}"
+        failures: "{{ entry[2] | int(0) if entry | length == 5 else 0 }}"
+        check: {}
+        gone: false
+    - if: "{{ slot | int(0) not in range(20, 28) or entry | length != 5 }}"
+      then:
+        - variables:
+            result:
+              ok: false
+              error: There is no guest code in that slot.
+        - stop: Nothing to remove
+          response_variable: result
+    # Counted as failed up front, so an aborted run is still retried.
+    - action: input_text.set_value
+      target:
+        entity_id: "{{ helper }}"
+      data:
+        value: "removing|{{ entry[1] }}|{{ failures + 1 }}|{{ entry[3] }}|{{ entry[4] }}"
+    - action: zwave_js.clear_lock_usercode
+      target:
+        entity_id: "{{ lock }}"
+      data:
+        code_slot: "{{ slot | int }}"
+      continue_on_error: true
+    - repeat:
+        sequence:
+          - action: zwave_js.get_lock_usercode
+            target:
+              entity_id: "{{ lock }}"
+            data:
+              code_slot: "{{ slot | int }}"
+            response_variable: check
+            continue_on_error: true
+          - variables:
+              gone: "{{ check.get(lock, {}).get(slot | int | string, {}).get('in_use') == false }}"
+          - if: "{{ not gone }}"
+            then:
+              - delay: 2
+        until: "{{ gone or repeat.index >= 5 }}"
+    - if: "{{ gone }}"
+      then:
+        - action: input_text.set_value
+          target:
+            entity_id: "{{ helper }}"
+          data:
+            value: ""
+      else:
+        - if: "{{ failures + 1 == 5 }}"
+          then:
+            - action: script.notify
+              data:
+                audience: house_admins
+                severity: warn
+                category: doors
+                tag_suffix: "code_{{ slot | int }}"
+                title: Door code still active
+                message: >-
+                  Could not take {{ entry[4] }}'s code off the front door. It may still
+                  open the lock. Home Assistant will keep trying.
+    - variables:
+        result:
+          ok: "{{ gone }}"
+          error: "{{ '' if gone else 'The lock has not confirmed yet. Still trying.' }}"
+    - stop: Done
+      response_variable: result
+
+door_code_set_expiry:
+  alias: Door code — Change end time
+  icon: mdi:timer-edit
+  mode: queued
+  max: 5
+  fields:
+    slot:
+      description: Lock slot, 20 to 27.
+      required: true
+      selector:
+        number:
+          min: 20
+          max: 27
+    expires:
+      description: Unix time in seconds. 0 = no end.
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 99999999999
+          mode: box
+  sequence:
+    - variables:
+        helper: "input_text.door_code_{{ slot | int(0) }}"
+        entry: "{{ states(helper).split('|', 4) }}"
+        until: "{{ expires | int(-1) }}"
+        ok: >-
+          {{ slot | int(0) in range(20, 28) and entry | length == 5 and entry[0] == 'on'
+             and (until == 0 or until > now().timestamp()) }}
+    - if: "{{ ok }}"
+      then:
+        - action: input_text.set_value
+          target:
+            entity_id: "{{ helper }}"
+          data:
+            value: "on|{{ until }}|0|{{ entry[3] }}|{{ entry[4] }}"
+    - variables:
+        result:
+          ok: "{{ ok }}"
+          error: "{{ '' if ok else 'That code can no longer be changed, or the time has passed.' }}"
+    - stop: Done
+      response_variable: result

@@ -159,21 +159,24 @@ views:
     icon: mdi:shield-home
     type: panel
     cards:
-      - type: custom:stonebridge-security
-        alarm: alarm_control_panel.uno864_partition_1
-        lock: lock.assure_2_biometric_deadbolt
-        lock_jammed: binary_sensor.assure_2_biometric_deadbolt_lock_jammed
-        lock_battery: sensor.assure_2_biometric_deadbolt_battery_level
-        garage: cover.ratgdo32disco_f9898c_door
-        garage_close_script: script.garage_close_safely
-        garage_remotes: lock.ratgdo32disco_f9898c_lock_remotes
-        cameras_person:
-          - { entity: binary_sensor.doorbell_smart_person, camera: camera.doorbell, name: Doorbell, spot: doorbell }
-          - { entity: binary_sensor.front_left_smart_person, camera: camera.front_left, name: Front left, spot: front_left }
-          - { entity: binary_sensor.front_right_smart_person, camera: camera.front_right, name: Front right, spot: front_right }
-          - { entity: binary_sensor.back_left_smart_person, camera: camera.back_left, name: Back left, spot: back_left }
-          - { entity: binary_sensor.back_right_smart_person, camera: camera.back_right, name: Back right, spot: back_right }
-        openings: []
+      - type: vertical-stack
+        cards:
+          - type: custom:stonebridge-security
+            alarm: alarm_control_panel.uno864_partition_1
+            lock: lock.assure_2_biometric_deadbolt
+            lock_jammed: binary_sensor.assure_2_biometric_deadbolt_lock_jammed
+            lock_battery: sensor.assure_2_biometric_deadbolt_battery_level
+            garage: cover.ratgdo32disco_f9898c_door
+            garage_close_script: script.garage_close_safely
+            garage_remotes: lock.ratgdo32disco_f9898c_lock_remotes
+            cameras_person:
+              - { entity: binary_sensor.doorbell_smart_person, camera: camera.doorbell, name: Doorbell, spot: doorbell }
+              - { entity: binary_sensor.front_left_smart_person, camera: camera.front_left, name: Front left, spot: front_left }
+              - { entity: binary_sensor.front_right_smart_person, camera: camera.front_right, name: Front right, spot: front_right }
+              - { entity: binary_sensor.back_left_smart_person, camera: camera.back_left, name: Back left, spot: back_left }
+              - { entity: binary_sensor.back_right_smart_person, camera: camera.back_right, name: Back right, spot: back_right }
+            openings: []
+          - type: custom:stonebridge-codes
 
   - title: Cameras
     path: cameras

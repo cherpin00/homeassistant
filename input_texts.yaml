@@ -1,0 +1,35 @@
+# One slot per guest door code (Security view). Managed by script.door_code_*; do not edit by hand.
+# Lock slot 20 = door_code_20, etc. Format: state|expires|failures|created|name
+#   state: adding, on, removing. expires/created: unix seconds (expires 0 = no end). PINs are never stored.
+door_code_20:
+  name: Door code slot 20
+  icon: mdi:dialpad
+  max: 120
+door_code_21:
+  name: Door code slot 21
+  icon: mdi:dialpad
+  max: 120
+door_code_22:
+  name: Door code slot 22
+  icon: mdi:dialpad
+  max: 120
+door_code_23:
+  name: Door code slot 23
+  icon: mdi:dialpad
+  max: 120
+door_code_24:
+  name: Door code slot 24
+  icon: mdi:dialpad
+  max: 120
+door_code_25:
+  name: Door code slot 25
+  icon: mdi:dialpad
+  max: 120
+door_code_26:
+  name: Door code slot 26
+  icon: mdi:dialpad
+  max: 120
+door_code_27:
+  name: Door code slot 27
+  icon: mdi:dialpad
+  max: 120

@@ -135,3 +135,27 @@ test("house", () => {
   assert.equal(h.houseHeadline({ total: 30, unplaced: 0, dead: 1 }).text, "1 device is not responding.");
   assert.equal(h.houseHeadline({ total: 30, unplaced: 0, dead: 0 }).tone, "ok");
 });
+
+test("door codes: parse", () => {
+  assert.equal(h.parseCode("unknown").state, null);
+  assert.equal(h.parseCode("").state, null);
+  assert.deepEqual(h.parseCode("on|100|0|50|Dog walker"), { state: "on", expires: 100, failures: 0, created: 50, name: "Dog walker" });
+});
+
+test("door codes: expiry", () => {
+  const now = new Date(2026, 11, 23, 10, 0, 0).getTime();
+  assert.equal(h.codeExpiry("1h", "", now), now / 1000 + 3600);
+  assert.equal(h.codeExpiry("never", "", now), 0);
+  assert.equal(h.codeExpiry("tonight", "", now), new Date(2026, 11, 24).getTime() / 1000);
+  assert.equal(h.codeExpiry("pick", "2026-12-23T12:00", now), new Date(2026, 11, 23, 12).getTime() / 1000);
+  assert.equal(h.codeExpiry("pick", "2026-12-23T09:00", now), null);
+  assert.equal(h.codeExpiry("pick", "", now), null);
+});
+
+test("door codes: time left and random pins", () => {
+  assert.equal(h.timeLeft(60 * 59, 0), "59 min left");
+  assert.equal(h.timeLeft(3600 * 1.5, 0), "1 h 30 min left");
+  assert.equal(h.timeLeft(86400 * 3, 0), "3 days left");
+  assert.equal(h.timeLeft(5, 10_000), "Expiring now");
+  for (let i = 0; i < 200; i++) assert.match(h.randomPin(), /^\d{6}$/);
+});
