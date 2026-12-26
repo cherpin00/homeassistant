@@ -366,5 +366,7 @@ fails if the bundle is stale.
   for 31 days.
 - **Rooms come from Home Assistant areas.** `floorplan.js` maps each room to an area id; give
   a device an area in HA and it appears on the plan. The House view lists devices with no room.
+- **Light tiles are sliders** (`cards/lights.js`): tap switches, sliding sideways dims. The level
+  is sent once, on release, to spare the Z-Wave network, and stops at 1% because off is a tap.
 - **The cards log to HA** under logger `stonebridge`: one line per device per bundle version,
   plus any errors. Check there first when a device misbehaves.

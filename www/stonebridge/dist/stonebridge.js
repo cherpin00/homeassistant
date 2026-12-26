@@ -343,6 +343,22 @@ function randomPin() {
   }
 }
 
+// --- brightness.js
+// Brightness maths for the light tiles. Levels are whole percents, 0 = off.
+
+// True for a light whose brightness can be set (not on/off only, not unavailable).
+function dimmable(stateObj) {
+  const modes = stateObj?.attributes?.supported_color_modes ?? [];
+  return stateObj?.state !== "unavailable" && modes.some((m) => m !== "onoff" && m !== "unknown");
+}
+
+// Level after dragging `dx` px from `start` on a tile `width` px wide. Relative to
+// where the light was, so touching a tile never makes it jump. Stops at 1%:
+// switching off is a tap, so sliding to the bottom cannot do it by accident.
+function dragLevel(start, dx, width) {
+  return Math.min(100, Math.max(1, Math.round(start + (dx / width) * 100)));
+}
+
 // --- base.js
 
 // Send a browser-side failure to HA's system log so it shows in `ha core logs`
@@ -1504,15 +1520,107 @@ customElements.define("stonebridge-climate", StonebridgeClimate);
 
 
 
+
 // type: custom:stonebridge-lights
 // config: floors: [{name, all?, lights: [{entity, name, icon?, fan?, room?, spot?, at?}]}],
 //   scenes: [{entity, name, icon}], plan: false to hide the floor plan
 // A light shows on the floor plan in the room of its Home Assistant area (an
 // explicit `room`, see floorplan.js, overrides that); one with a `spot` or
 // `at: [x, y]` is a marker outside. Tapping either switches it.
+// Tap a tile to switch a light; slide it sideways to set its brightness.
 // A light's optional `fan` (switch) is a badge in its room and a button in the Fans row.
 // A floor with `all: false` is left out of the All on / All off buttons.
 class StonebridgeLights extends SbCard {
+  constructor() {
+    super();
+    this._sent = {}; // entity -> level just set, shown until the light reports it
+    this.shadowRoot.addEventListener("pointerdown", (ev) => this._press(ev));
+    this._onMove = (ev) => this._move(ev);
+    this._onEnd = (ev) => this._end(ev);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this._sentTimer);
+    this._stopDrag();
+  }
+
+  // A re-render replaces the tile under the finger, so hold it until release.
+  _render() { if (!this._drag) super._render(); }
+
+  // The click that follows a slide must not also toggle the light.
+  _onClick(ev) { if (Date.now() - (this._slidAt ?? 0) > 300) super._onClick(ev); }
+
+  _press(ev) {
+    const el = ev.composedPath().find((n) => n.dataset?.dim);
+    if (!el || this._drag || !ev.isPrimary || ev.button !== 0) return;
+    const start = this.level(el.dataset.dim);
+    this._drag = { el, id: el.dataset.dim, pointer: ev.pointerId, x: ev.clientX, y: ev.clientY, start, level: start, sliding: false };
+    window.addEventListener("pointermove", this._onMove);
+    window.addEventListener("pointerup", this._onEnd);
+    window.addEventListener("pointercancel", this._onEnd);
+  }
+
+  _move(ev) {
+    const d = this._drag;
+    if (ev.pointerId !== d?.pointer) return;
+    const dx = ev.clientX - d.x;
+    if (!d.sliding) {
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(ev.clientY - d.y)) return;
+      d.sliding = true;
+      d.x = ev.clientX; // start from here, so the level does not jump by the threshold
+      d.el.classList.add("sliding", "on");
+      try { this.setPointerCapture(d.pointer); } catch { /* pointer already gone */ }
+    }
+    d.level = dragLevel(d.start, ev.clientX - d.x, d.el.offsetWidth);
+    d.el.style.setProperty("--level", `${d.level}%`);
+    d.el.querySelector("small").textContent = `${d.level}%`;
+  }
+
+  _end(ev) {
+    const d = this._drag;
+    if (ev.pointerId !== d?.pointer) return;
+    this._stopDrag();
+    if (d.sliding) {
+      this._slidAt = Date.now();
+      // pointercancel means the browser took the gesture over (e.g. to scroll).
+      if (ev.type === "pointerup") this.setLevel(d.id, d.level);
+      this._render();
+    } else {
+      // Leave the tile in place for its click, which on touch comes a little
+      // after the release; then catch up on held updates.
+      setTimeout(() => this._render(), 350);
+    }
+  }
+
+  _stopDrag() {
+    this._drag = null;
+    window.removeEventListener("pointermove", this._onMove);
+    window.removeEventListener("pointerup", this._onEnd);
+    window.removeEventListener("pointercancel", this._onEnd);
+  }
+
+  // Sent once, on release: a stream of values would flood the Z-Wave network.
+  // Dimmers report in-between values while they ramp, so show the target meanwhile.
+  setLevel(id, level) {
+    const sent = this._sent[id] = { level, until: Date.now() + 5000 };
+    clearTimeout(this._sentTimer);
+    this._sentTimer = setTimeout(() => this._render(), 5050);
+    this.call("light", "turn_on", { entity_id: id, brightness_pct: level })?.catch(() => {
+      if (this._sent[id] === sent) delete this._sent[id];
+      this._render();
+    });
+  }
+
+  // Current level in percent, 0 when off. A light with no brightness counts as 100.
+  level(id) {
+    const now = this.on(id) ? Math.max(1, Math.round(((this.attr(id, "brightness") ?? 255) / 255) * 100)) : 0;
+    const sent = this._sent[id];
+    if (sent && Date.now() < sent.until && Math.abs(now - sent.level) > 1) return sent.level;
+    delete this._sent[id];
+    return now;
+  }
+
   entities() {
     const c = this.config;
     return [...(c.floors ?? []).flatMap((f) => f.lights.flatMap((l) => [l.entity, l.fan])), ...(c.scenes ?? []).map((s) => s.entity)];
@@ -1520,7 +1628,7 @@ class StonebridgeLights extends SbCard {
 
   all() {
     return (this.config.floors ?? []).flatMap((f) => f.lights.map((l) => ({
-      ...l, floor: f.name, on: this.on(l.entity),
+      ...l, floor: f.name, on: this.on(l.entity) == null ? null : this.level(l.entity) > 0,
       room: l.room ?? (l.spot || l.at ? null : roomForArea(this.areaOf(l.entity))),
     })));
   }
@@ -1544,9 +1652,9 @@ class StonebridgeLights extends SbCard {
         <button class="round" data-action="all_off"><span class="btn">${icon("mdi:lightbulb-off")}</span><span>All off</span></button>
       </div>
       ${this.fans(lights)}
-      ${(c.floors ?? []).map((f) => `
-        <div class="section">${esc(f.name)}</div>
-        <div class="grid g3">${f.lights.map((l) => this.tile(l)).join("")}</div>`).join("")}
+      ${(c.floors ?? []).map((f, i) => `
+        <div class="section">${esc(f.name)}${i === 0 ? `<span class="hint">Tap to switch, slide to dim</span>` : ""}</div>
+        <div class="grid g2">${f.lights.map((l) => this.tile(l)).join("")}</div>`).join("")}
     </div>`;
   }
 
@@ -1560,7 +1668,7 @@ class StonebridgeLights extends SbCard {
     if (this.config.plan === false) return "";
     const rooms = Object.fromEntries(Object.entries(this.byRoom(lights)).map(([id, ls]) => {
       const on = ls.filter((l) => l.on);
-      const level = Math.max(0, ...on.map((l) => (this.attr(l.entity, "brightness") ?? 255) / 255));
+      const level = Math.max(0, ...on.map((l) => this.level(l.entity) / 100));
       return [id, {
         cls: on.length ? (level < 0.5 ? "lit dim" : "lit") : ls.every((l) => l.on == null) ? "dead" : "",
         label: ls.length === 1 ? ls[0].name : undefined, level, action: `room:${id}`,
@@ -1586,18 +1694,20 @@ class StonebridgeLights extends SbCard {
   }
 
   tile(l) {
-    const on = this.on(l.entity);
-    const bri = this.attr(l.entity, "brightness");
-    const pct = on && bri != null ? `${Math.round((bri / 255) * 100)}%` : null;
-    const state = on == null ? "Unavailable" : on ? `On${pct ? ` · ${pct}` : ""}` : "Off";
+    const dim = dimmable(this.obj(l.entity));
+    const level = this.level(l.entity);
+    const on = this.on(l.entity) == null ? null : level > 0;
+    const state = on == null ? "Unavailable" : !on ? "Off" : dim ? `${level}%` : "On";
     return `
-      <button class="light ${on ? "on" : ""} ${on == null ? "muted" : ""}" data-action="toggle:${esc(l.entity)}">
-        ${icon(l.icon ?? "mdi:lightbulb")}
-        <b>${esc(l.name)}</b><small>${esc(state)}</small>
+      <button class="light ${dim ? "dim" : ""} ${on ? "on" : ""} ${on == null ? "muted" : ""}"
+        ${dim ? `data-dim="${esc(l.entity)}" style="--level:${level}%"` : ""} data-action="toggle:${esc(l.entity)}">
+        <span class="top">${icon(l.icon ?? "mdi:lightbulb")}<small>${esc(state)}</small></span>
+        <b>${esc(l.name)}</b>
       </button>`;
   }
 
   handle(action) {
+    this._sent = {}; // a tap overrides any level still settling
     const [verb, id] = [action.split(":")[0], action.slice(action.indexOf(":") + 1)];
     const ids = (this.config.floors ?? []).filter((f) => f.all !== false).flatMap((f) => f.lights.map((l) => l.entity));
     switch (verb) {
@@ -1617,13 +1727,26 @@ class StonebridgeLights extends SbCard {
   styles() {
     return `
     .light { border-radius: 18px; padding: 12px; border: 1px solid var(--sb-line); background: var(--sb-card); color: inherit;
-      font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-height: 78px;
+      font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; min-height: 78px;
+      position: relative; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
       -webkit-tap-highlight-color: transparent; }
     .light ha-icon { --mdc-icon-size: 20px; color: var(--sb-dim); }
     .light.on { background: radial-gradient(120% 120% at 20% 0%, #5a4520, #2a2216 60%); border-color: #7a5d2a; }
     .light.on ha-icon { color: #f2c27a; }
-    .light b { font-weight: 500; font-size: 14px; margin-top: 4px; }
-    .light small { color: var(--sb-muted); font-size: 12px; }
+    .light > * { position: relative; }
+    .light .top { display: flex; justify-content: space-between; align-items: center; }
+    .light b { font-weight: 500; font-size: 15px; }
+    .light small { color: var(--sb-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+    /* Slide sideways to dim; pan-y leaves vertical scrolling to the page. */
+    .light.dim { touch-action: pan-y; }
+    .light.dim.on { background: #211d18; }
+    .light.dim::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--level);
+      background: linear-gradient(90deg, #4a3a1e, #755a2b); }
+    .light.dim::after { content: ""; position: absolute; inset: auto 0 0 0; height: 5px;
+      background: linear-gradient(90deg, #f2c27a var(--level), var(--sb-line) var(--level)); }
+    .light.sliding { border-color: #f2c27a; }
+    .light.sliding small { font-size: 20px; font-weight: 500; line-height: 20px; }
+    .section .hint { float: right; color: var(--sb-dim); font-size: 13px; font-weight: 400; line-height: 20px; }
     .light.on small { color: #f2d39a; }
     .fan { display: flex; align-items: center; gap: 8px; border: 1px solid var(--sb-line); border-radius: 999px; padding: 10px 12px;
       background: var(--sb-card); color: var(--sb-muted); font: inherit; font-size: 13px; cursor: pointer; min-width: 0;
