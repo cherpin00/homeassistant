@@ -160,24 +160,32 @@
     - delay:
         seconds: "{{ s1_padding }}"
     # LLM receives all footage from t=0. Should return by stage1_delay.
-    - action: llmvision.image_analyzer
-      data:
-        provider: 01KHDH36JH319D6FP251VYXE80
-        image_file: "{{ s1_llm_files }}"
-        message: >-
-          The first {{ init_files | count }} images are SIMULTANEOUS single snapshots,
-          one from each of these cameras in this order: {{ active_names }}. The
-          remaining images are a time sequence from {{ cam_map[primary_id].name }}
-          ONLY, covering the past {{ stage1_delay }} seconds. Different camera
-          angles of the same moment -- do NOT describe them as one person moving
-          between places. Reply with ONE sentence, at most 15 words, saying what
-          the person is doing and where. No preamble, no framing, just the
-          sentence.
-        store_in_timeline: false
-        expose_images: true
-      response_variable: s1_llm_result
+    # Guarded so an AI failure can never block the alert below. continue_on_error
+    # does NOT cover a missing action (llmvision failing to load after an HA
+    # update killed every Stage 1/2 alert, found 2026-12-25), hence the if.
+    - if:
+        - condition: template
+          value_template: "{{ config_entry_attr('01KHDH36JH319D6FP251VYXE80', 'state') == 'loaded' }}"
+      then:
+        - action: llmvision.image_analyzer
+          continue_on_error: true
+          data:
+            provider: 01KHDH36JH319D6FP251VYXE80
+            image_file: "{{ s1_llm_files }}"
+            message: >-
+              The first {{ init_files | count }} images are SIMULTANEOUS single snapshots,
+              one from each of these cameras in this order: {{ active_names }}. The
+              remaining images are a time sequence from {{ cam_map[primary_id].name }}
+              ONLY, covering the past {{ stage1_delay }} seconds. Different camera
+              angles of the same moment -- do NOT describe them as one person moving
+              between places. Reply with ONE sentence, at most 15 words, saying what
+              the person is doing and where. No preamble, no framing, just the
+              sentence.
+            store_in_timeline: false
+            expose_images: true
+          response_variable: s1_llm_result
     - variables:
-        s1_summary: "{{ s1_llm_result.response_text | default('Person detected — analysis unavailable.') }}"
+        s1_summary: "{{ (s1_llm_result | default({}, true)).response_text | default('Person detected — analysis unavailable.') }}"
         lingering_time: "{{ now().strftime('%I:%M:%S %p') }}"
     # Only alert if person is still present (mirrors original for: trigger behavior).
     - if:
@@ -241,23 +249,31 @@
         - delay:
             seconds: "{{ s2_padding }}"
         # LLM receives all frames from the entire event. Should return by stage2_delay.
-        - action: llmvision.image_analyzer
-          data:
-            provider: 01KHDH36JH319D6FP251VYXE80
-            image_file: "{{ s2_llm_files }}"
-            message: >-
-              The first {{ init_files | count }} images are SIMULTANEOUS single snapshots,
-              one from each of these cameras in this order: {{ active_names }}. The
-              remaining images are a time sequence from {{ cam_map[primary_id].name }}
-              ONLY, spanning the full {{ stage2_delay }}-second event. Different camera
-              angles of the same moment -- do NOT describe them as one person moving
-              between places. Reply with ONE sentence, at most 15 words, saying what
-              the person did and where. No preamble, no framing, just the sentence.
-            store_in_timeline: false
-            expose_images: true
-          response_variable: s2_llm_result
+        # Guarded so an AI failure can never block the alert below. continue_on_error
+        # does NOT cover a missing action (llmvision failing to load after an HA
+        # update killed every Stage 1/2 alert, found 2026-12-25), hence the if.
+        - if:
+            - condition: template
+              value_template: "{{ config_entry_attr('01KHDH36JH319D6FP251VYXE80', 'state') == 'loaded' }}"
+          then:
+            - action: llmvision.image_analyzer
+              continue_on_error: true
+              data:
+                provider: 01KHDH36JH319D6FP251VYXE80
+                image_file: "{{ s2_llm_files }}"
+                message: >-
+                  The first {{ init_files | count }} images are SIMULTANEOUS single snapshots,
+                  one from each of these cameras in this order: {{ active_names }}. The
+                  remaining images are a time sequence from {{ cam_map[primary_id].name }}
+                  ONLY, spanning the full {{ stage2_delay }}-second event. Different camera
+                  angles of the same moment -- do NOT describe them as one person moving
+                  between places. Reply with ONE sentence, at most 15 words, saying what
+                  the person did and where. No preamble, no framing, just the sentence.
+                store_in_timeline: false
+                expose_images: true
+              response_variable: s2_llm_result
         - variables:
-            s2_summary: "{{ s2_llm_result.response_text | default('Person still present — analysis unavailable.') }}"
+            s2_summary: "{{ (s2_llm_result | default({}, true)).response_text | default('Person still present — analysis unavailable.') }}"
             critical_time: "{{ now().strftime('%I:%M:%S %p') }}"
         - if:
             - condition: state
